@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="build" content="__BUILD__">
+<link rel="icon" href="data:,">
+<title>Начисления по платёжкам</title>
+<script src="/static/chart.umd.min.js"></script>
+<link rel="stylesheet" href="/static/app.css">
+</head>
+<body>
+<div class="wrap">
+  <div class="topbar">
+    <select id="value" class="title-select" title="Показатель" aria-label="Показатель">
+      <option value="charged">Начисления</option>
+      <option value="volume">Объём</option>
+    </select>
+    <div class="controls">
+      <select id="dependency" title="Какие услуги показывать: все, зависящие от ваших действий, общедомовые или статичные" aria-label="Фильтр услуг">
+        <option value="all" selected>Все услуги</option>
+        <option value="variable">Зависят от меня</option>
+        <option value="shared">Общедомовые (ОДН)</option>
+        <option value="fixed">Статичные</option>
+      </select>
+      <select id="months" aria-label="Период">
+        <option value="6">6 месяцев</option>
+        <option value="12" selected>12 месяцев</option>
+        <option value="18">18 месяцев</option>
+        <option value="24">24 месяца</option>
+        <option value="30">30 месяцев</option>
+        <option value="36">36 месяцев</option>
+      </select>
+      <button id="reload" class="primary icon-button" type="button" title="Пересканировать папки" aria-label="Пересканировать папки">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+          <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+          <polyline points="21 3 21 9 15 9"/>
+        </svg>
+      </button>
+    </div>
+  </div>
+
+  <div class="card">
+    <div id="categoriesNotice" class="notice" role="status" hidden></div>
+    <div id="filterNotice" class="notice" role="status" hidden></div>
+    <div class="chart-layout">
+      <div class="chart-area">
+        <div class="chart-box" id="categoriesChartBox"><canvas id="categoriesChart"></canvas></div>
+      </div>
+      <aside class="legend-side">
+        <div class="legend-toolbar" id="legendToolbar">
+          <button id="resetOrder" type="button" title="Вернуть порядок услуг по умолчанию" hidden>Сбросить порядок</button>
+          <button id="toggleAll" type="button">Скрыть все</button>
+        </div>
+        <div class="legend" id="legend"></div>
+      </aside>
+    </div>
+  </div>
+  <div class="card table-scroll">
+    <table id="categoriesTable"></table>
+  </div>
+</div>
+<script src="/static/app.js"></script>
+</body>
+</html>

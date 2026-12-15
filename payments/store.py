@@ -2,7 +2,13 @@ from __future__ import annotations
 
 import sqlite3
 import threading
+from collections.abc import Iterable
 from pathlib import Path
+from typing import Any
+
+STATUS_OK = "ok"
+STATUS_SKIPPED = "skipped"
+CHARGE_DICT = dict[str, Any]
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS receipt_files (
@@ -34,10 +40,37 @@ CREATE INDEX IF NOT EXISTS idx_receipt_charges_month ON receipt_charges(month);
 CREATE INDEX IF NOT EXISTS idx_receipt_charges_service ON receipt_charges(service);
 """
 
+CHARGE_COLUMNS = (
+    "month, service, service_group, unit, volume, tariff, charged, "
+    "reading_start, reading_end"
+)
+
+MIGRATION_COLUMNS = (
+    ("receipt_files", "status", "TEXT NOT NULL DEFAULT 'ok'"),
+    ("receipt_files", "note", "TEXT NOT NULL DEFAULT ''"),
+    ("receipt_files", "parser_version", "INTEGER NOT NULL DEFAULT 0"),
+    ("receipt_charges", "reading_start", "REAL"),
+    ("receipt_charges", "reading_end", "REAL"),
+)
+
 
 def path_key(pdf_path: Path | str) -> str:
     """Ключ PDF в кэше: прямой слэш, чтобы кэш не дублировался при запуске из Windows и WSL."""
     return str(pdf_path).replace("\\", "/")
+
+
+def _charge_dict(row: sqlite3.Row | tuple) -> CHARGE_DICT:
+    return {
+        "month": row[0],
+        "service": row[1],
+        "group": row[2],
+        "unit": row[3],
+        "volume": row[4],
+        "tariff": row[5],
+        "charged": row[6],
+        "readingStart": row[7],
+        "readingEnd": row[8],
+    }
 
 
 class Store:
@@ -47,6 +80,12 @@ class Store:
         self.path = Path(path) if path else None
         self._lock = threading.RLock()
         self._conn: sqlite3.Connection | None = None
+
+    def __enter__(self) -> Store:
+        return self
+
+    def __exit__(self, exc_type, exc, tb) -> None:
+        self.close()
 
     @property
     def enabled(self) -> bool:
@@ -59,29 +98,30 @@ class Store:
             if self._conn is None:
                 self.path.parent.mkdir(parents=True, exist_ok=True)
                 conn = sqlite3.connect(self.path, check_same_thread=False, timeout=30)
-                conn.execute("PRAGMA journal_mode=WAL")
-                conn.execute("PRAGMA synchronous=NORMAL")
-                conn.executescript(SCHEMA)
-                self._ensure_columns(conn)
+                try:
+                    conn.execute("PRAGMA journal_mode=WAL")
+                    conn.execute("PRAGMA synchronous=NORMAL")
+                    conn.executescript(SCHEMA)
+                    self._ensure_columns(conn)
+                except Exception:
+                    conn.close()
+                    raise
                 self._conn = conn
             return self._conn
 
     @staticmethod
     def _ensure_columns(conn: sqlite3.Connection) -> None:
-        file_columns = {row[1] for row in conn.execute("PRAGMA table_info(receipt_files)")}
-        if "status" not in file_columns:
-            conn.execute("ALTER TABLE receipt_files ADD COLUMN status TEXT NOT NULL DEFAULT 'ok'")
-        if "note" not in file_columns:
-            conn.execute("ALTER TABLE receipt_files ADD COLUMN note TEXT NOT NULL DEFAULT ''")
-        if "parser_version" not in file_columns:
-            conn.execute(
-                "ALTER TABLE receipt_files ADD COLUMN parser_version INTEGER NOT NULL DEFAULT 0"
-            )
-        charge_columns = {row[1] for row in conn.execute("PRAGMA table_info(receipt_charges)")}
-        if "reading_start" not in charge_columns:
-            conn.execute("ALTER TABLE receipt_charges ADD COLUMN reading_start REAL")
-        if "reading_end" not in charge_columns:
-            conn.execute("ALTER TABLE receipt_charges ADD COLUMN reading_end REAL")
+        existing: dict[str, set[str]] = {}
+        for table, column, definition in MIGRATION_COLUMNS:
+            if table not in existing:
+                existing[table] = {
+                    row[1] for row in conn.execute(f"PRAGMA table_info({table})")
+                }
+            if column not in existing[table]:
+                conn.execute(
+                    f"ALTER TABLE {table} ADD COLUMN {column} {definition}"
+                )
+                existing[table].add(column)
 
     def close(self) -> None:
         with self._lock:
@@ -99,10 +139,11 @@ class Store:
 
     def load_receipt_charges(
         self, pdf_path: Path | str, *, parser_version: int = 0
-    ) -> list[dict] | None:
+    ) -> list[CHARGE_DICT] | None:
         """Строки разбора, если PDF не менялся и разобран текущей версией парсера.
 
-        [] — файл уже пробовали и признали неразобранным; None — нужно разобрать.
+        [] — файл уже пробовали и признали неразобранным (или в нём нет начислений);
+        None — нужно разобрать.
         """
         conn = self._connection()
         if conn is None:
@@ -123,37 +164,23 @@ class Store:
                 return None
             if head[3] != parser_version:
                 return None
-            if head[2] != "ok":
+            if head[2] != STATUS_OK:
                 return []
             rows = conn.execute(
-                "SELECT month, service, service_group, unit, volume, tariff, charged, "
-                "reading_start, reading_end "
-                "FROM receipt_charges WHERE path = ? ORDER BY position",
+                f"SELECT {CHARGE_COLUMNS} FROM receipt_charges "
+                "WHERE path = ? ORDER BY position",
                 (key,),
             ).fetchall()
-        return [
-            {
-                "month": row[0],
-                "service": row[1],
-                "group": row[2],
-                "unit": row[3],
-                "volume": row[4],
-                "tariff": row[5],
-                "charged": row[6],
-                "readingStart": row[7],
-                "readingEnd": row[8],
-            }
-            for row in rows
-        ]
+        return [_charge_dict(row) for row in rows]
 
     def save_receipt_charges(
         self,
         pdf_path: Path | str,
         *,
         supplier: str,
-        account_id: str,
         month: str,
-        charges: list[dict],
+        charges: Iterable[CHARGE_DICT],
+        account_id: str = "",
         parser_version: int = 0,
     ) -> None:
         conn = self._connection()
@@ -164,15 +191,17 @@ class Store:
             stat = pdf_path.stat()
         except OSError:
             return
+        charge_list = list(charges)
         key = path_key(pdf_path)
-        default_month = month or (str(charges[0].get("month") or "") if charges else "")
+        default_month = month or (
+            str(charge_list[0].get("month") or "") if charge_list else ""
+        )
         with self._lock, conn:
-            conn.execute("DELETE FROM receipt_charges WHERE path = ?", (key,))
-            conn.execute("DELETE FROM receipt_files WHERE path = ?", (key,))
+            self._delete_receipt(conn, key)
             conn.execute(
                 "INSERT INTO receipt_files"
                 "(path, pdf_mtime_ns, pdf_size, supplier, account_id, month, status, note, "
-                "parser_version) VALUES(?, ?, ?, ?, ?, ?, 'ok', '', ?)",
+                "parser_version) VALUES(?, ?, ?, ?, ?, ?, ?, '', ?)",
                 (
                     key,
                     stat.st_mtime_ns,
@@ -180,6 +209,7 @@ class Store:
                     supplier or "",
                     str(account_id or ""),
                     default_month,
+                    STATUS_OK,
                     parser_version,
                 ),
             )
@@ -202,11 +232,11 @@ class Store:
                         item.get("readingStart"),
                         item.get("readingEnd"),
                     )
-                    for index, item in enumerate(charges)
+                    for index, item in enumerate(charge_list)
                 ],
             )
 
-    def load_all_receipt_charges(self) -> list[dict]:
+    def load_all_receipt_charges(self) -> list[CHARGE_DICT]:
         """Все разобранные строки из БД (без обращения к PDF)."""
         conn = self._connection()
         if conn is None:
@@ -216,7 +246,8 @@ class Store:
                 "SELECT f.supplier, c.month, c.service, c.service_group, c.unit, "
                 "c.volume, c.tariff, c.charged, c.reading_start, c.reading_end "
                 "FROM receipt_charges c JOIN receipt_files f ON f.path = c.path "
-                "ORDER BY c.path, c.position"
+                "WHERE f.status = ? ORDER BY c.path, c.position",
+                (STATUS_OK,),
             ).fetchall()
         return [
             {
@@ -238,10 +269,8 @@ class Store:
         conn = self._connection()
         if conn is None:
             return
-        key = path_key(pdf_path)
         with self._lock, conn:
-            conn.execute("DELETE FROM receipt_charges WHERE path = ?", (key,))
-            conn.execute("DELETE FROM receipt_files WHERE path = ?", (key,))
+            self._delete_receipt(conn, path_key(pdf_path))
 
     def mark_receipt_skipped(
         self, pdf_path: Path | str, *, supplier: str, note: str, parser_version: int = 0
@@ -257,42 +286,54 @@ class Store:
             return
         key = path_key(pdf_path)
         with self._lock, conn:
-            conn.execute("DELETE FROM receipt_charges WHERE path = ?", (key,))
-            conn.execute("DELETE FROM receipt_files WHERE path = ?", (key,))
+            self._delete_receipt(conn, key)
             conn.execute(
                 "INSERT INTO receipt_files"
                 "(path, pdf_mtime_ns, pdf_size, supplier, account_id, month, status, note, "
-                "parser_version) VALUES(?, ?, ?, ?, '', '', 'skipped', ?, ?)",
-                (key, stat.st_mtime_ns, stat.st_size, supplier or "", note, parser_version),
+                "parser_version) VALUES(?, ?, ?, ?, '', '', ?, ?, ?)",
+                (
+                    key,
+                    stat.st_mtime_ns,
+                    stat.st_size,
+                    supplier or "",
+                    STATUS_SKIPPED,
+                    note,
+                    parser_version,
+                ),
             )
 
-    def load_warnings(self) -> list[dict]:
+    def load_warnings(self) -> list[dict[str, str]]:
         conn = self._connection()
         if conn is None:
             return []
         with self._lock:
             rows = conn.execute(
                 "SELECT supplier, path, note FROM receipt_files "
-                "WHERE status = 'skipped' ORDER BY path"
+                "WHERE status = ? ORDER BY path",
+                (STATUS_SKIPPED,),
             ).fetchall()
-        return [{"supplier": row[0], "path": row[1], "note": row[2]} for row in rows]
+        return [
+            {"supplier": row[0], "path": row[1], "note": row[2]} for row in rows
+        ]
 
-    def prune_receipts(self, keep_paths: set[str]) -> int:
+    def prune_receipts(self, keep_paths: Iterable[Path | str]) -> int:
         """Удаляет из БД разборы PDF, которых больше нет на диске."""
         conn = self._connection()
         if conn is None:
             return 0
+        keep = {path_key(item) for item in keep_paths}
         with self._lock:
-            existing = [row[0] for row in conn.execute("SELECT path FROM receipt_files")]
-            keep = {path_key(item) for item in keep_paths}
+            existing = [
+                row[0] for row in conn.execute("SELECT path FROM receipt_files")
+            ]
             stale = [path for path in existing if path not in keep]
-            with conn:
-                for path in stale:
-                    conn.execute("DELETE FROM receipt_charges WHERE path = ?", (path,))
-                    conn.execute("DELETE FROM receipt_files WHERE path = ?", (path,))
+            if stale:
+                with conn:
+                    for path in stale:
+                        self._delete_receipt(conn, path)
         return len(stale)
 
-    def counts(self) -> dict:
+    def counts(self) -> dict[str, int]:
         conn = self._connection()
         if conn is None:
             return {}
@@ -300,3 +341,8 @@ class Store:
             receipts = conn.execute("SELECT COUNT(*) FROM receipt_files").fetchone()[0]
             charges = conn.execute("SELECT COUNT(*) FROM receipt_charges").fetchone()[0]
         return {"receipts": receipts, "charges": charges}
+
+    @staticmethod
+    def _delete_receipt(conn: sqlite3.Connection, key: str) -> None:
+        conn.execute("DELETE FROM receipt_charges WHERE path = ?", (key,))
+        conn.execute("DELETE FROM receipt_files WHERE path = ?", (key,))
