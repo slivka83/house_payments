@@ -224,7 +224,11 @@ def cmd_months(args) -> int:
     else:
         output = render_json(rows, args.value)
 
-    write_output(output, args.out)
+    try:
+        write_output(output, args.out)
+    except OSError as error:
+        print(f"Не удалось записать результат: {error}", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -263,6 +267,9 @@ def main(argv: list[str] | None = None) -> int:
     except KeyboardInterrupt:
         print("Прервано", file=sys.stderr)
         return 130
+    except BrokenPipeError:
+        # Вывод перенаправлен в head/less и читатель закрыл поток.
+        return 0
 
 
 def _configure_console() -> None:

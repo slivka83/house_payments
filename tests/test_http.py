@@ -77,6 +77,11 @@ class TestHttpServer(unittest.TestCase):
             self.get("/api/receipt_pdf?month=2026-01")
         self.assertEqual(raised.exception.code, 404)
 
+    def test_invalid_months_param(self):
+        with self.assertRaises(HTTPError) as raised:
+            self.get("/api/data?months=abc")
+        self.assertEqual(raised.exception.code, 400)
+
     def test_unknown_path(self):
         with self.assertRaises(HTTPError) as raised:
             self.get("/missing")

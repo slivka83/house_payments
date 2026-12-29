@@ -69,10 +69,14 @@ class TestReport(unittest.TestCase):
         self.assertIn("МосОблЕИРЦ", csv_text)
 
     def test_render_json(self):
-        payload = json.loads(render_json(self.rows, "charged"))
+        payload = json.loads(render_json(list(reversed(self.rows)), "charged"))
         self.assertEqual(payload["months"], ["2026-01", "2026-02"])
         self.assertAlmostEqual(payload["grandTotal"], 35.0)
         self.assertEqual(payload["charges"][0]["supplier"], "МосОблЕИРЦ")
+        self.assertEqual(
+            [item["month"] for item in payload["charges"]],
+            ["2026-01", "2026-01", "2026-02"],
+        )
 
     def test_build_category_payload(self):
         categories = build_category_payload(self.rows, value="charged")

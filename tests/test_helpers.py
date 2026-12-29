@@ -1,4 +1,5 @@
 import sys
+import tempfile
 import unittest
 from pathlib import Path
 
@@ -10,7 +11,9 @@ from payments.months import (  # noqa: E402
     month_add,
     month_from_filename,
     month_range,
+    period_from_receipt,
 )
+from payments.settings import read_text_any_encoding  # noqa: E402
 from payments.suppliers import supplier_label  # noqa: E402
 
 
@@ -28,6 +31,29 @@ class TestMonths(unittest.TestCase):
             month_range("2026-02", 4),
             ["2025-11", "2025-12", "2026-01", "2026-02"],
         )
+
+    def test_period_from_receipt_variants(self):
+        self.assertEqual(period_from_receipt("за Август 2026 г."), "2026-08")
+        self.assertEqual(period_from_receipt("Счёт за май 2026"), "2026-05")
+        self.assertEqual(period_from_receipt("Период: август 2026"), "2026-08")
+        self.assertEqual(period_from_receipt("дом 2026, квартира 1"), None)
+
+
+class TestSettings(unittest.TestCase):
+    def test_read_text_any_encoding_detects_bom_and_cp1251(self):
+        cases = [
+            ("utf-8-sig", "PAYMENTS_MONTHS=6\n".encode("utf-8-sig")),
+            ("utf-16", "PAYMENTS_MONTHS=6\n".encode("utf-16")),
+            ("cp1251", "PAYMENTS_MONTHS=6 # комментарий\n".encode("cp1251")),
+        ]
+        with tempfile.TemporaryDirectory(prefix="settings-") as tmp:
+            path = Path(tmp) / ".env"
+            for name, data in cases:
+                with self.subTest(encoding=name):
+                    path.write_bytes(data)
+                    text = read_text_any_encoding(path)
+                    self.assertIn("PAYMENTS_MONTHS=6", text)
+                    self.assertNotIn("\x00", text)
 
 
 class TestNumbers(unittest.TestCase):

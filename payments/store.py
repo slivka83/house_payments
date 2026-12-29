@@ -129,6 +129,19 @@ class Store:
                 self._conn.close()
                 self._conn = None
 
+    def data_version(self) -> int:
+        """Версия данных SQLite для инвалидации кэша при записи другим соединением.
+
+        PRAGMA data_version меняется только при коммитах из других соединений;
+        собственные записи этого Store учитываются очисткой кэша в State.
+        """
+        conn = self._connection()
+        if conn is None:
+            return 0
+        with self._lock:
+            row = conn.execute("PRAGMA data_version").fetchone()
+        return int(row[0]) if row else 0
+
     def latest_month(self) -> str | None:
         conn = self._connection()
         if conn is None:
@@ -136,6 +149,27 @@ class Store:
         with self._lock:
             row = conn.execute("SELECT MAX(month) FROM receipt_files").fetchone()
         return row[0] if row and row[0] else None
+
+    def find_receipt_paths(
+        self, month: str, *, supplier: str | None = None
+    ) -> list[str]:
+        """Пути PDF из кэша, у которых разобранный месяц совпадает с month.
+
+        Нужен для квитанций, у которых месяц есть только в тексте PDF, а не в
+        имени файла: по БД такую квитанцию всё равно можно открыть по клику.
+        """
+        conn = self._connection()
+        if conn is None:
+            return []
+        sql = "SELECT path FROM receipt_files WHERE status = ? AND month = ?"
+        params: list[str] = [STATUS_OK, month]
+        if supplier:
+            sql += " AND supplier = ?"
+            params.append(supplier)
+        sql += " ORDER BY path"
+        with self._lock:
+            rows = conn.execute(sql, params).fetchall()
+        return [row[0] for row in rows]
 
     def load_receipt_charges(
         self, pdf_path: Path | str, *, parser_version: int = 0

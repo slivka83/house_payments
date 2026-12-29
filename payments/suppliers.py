@@ -31,7 +31,11 @@ def iter_supplier_dirs(directory: Path | str | None) -> list[Path]:
 
 def iter_supplier_pdfs(supplier_dir: Path) -> list[Path]:
     """PDF внутри папки поставщика, отсортированные по пути."""
-    return [item for item in sorted(supplier_dir.rglob("*.pdf")) if item.is_file()]
+    return sorted(
+        item
+        for item in supplier_dir.rglob("*")
+        if item.is_file() and item.suffix.lower() == ".pdf"
+    )
 
 
 def find_supplier_receipt(
@@ -55,9 +59,11 @@ def scan_suppliers(directory: Path | str | None) -> list[dict]:
 def _scan_supplier_dir(path: Path) -> dict:
     pdf_files = iter_supplier_pdfs(path)
     months = sorted(
-        month
-        for month in (month_from_filename(item.name) for item in pdf_files)
-        if month
+        {
+            month
+            for month in (month_from_filename(item.name) for item in pdf_files)
+            if month
+        }
     )
     return {
         "name": path.name,

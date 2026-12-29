@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import codecs
 import os
 from pathlib import Path
 
@@ -45,15 +46,31 @@ def env_bool(name: str, default: bool = True) -> bool:
 
 
 def read_text_any_encoding(path: Path) -> str:
-    """Читает .env, не зная заранее кодировку (UTF-8/UTF-16/cp1251)."""
+    """Читает .env, не зная заранее кодировку (UTF-8/UTF-16/cp1251).
+
+    UTF-16 нельзя пробовать «наугад»: байты cp1251-файла могут формально
+    декодироваться как UTF-16 в мусор. Поэтому UTF-16 выбирается только по BOM
+    или по характерным нулевым байтам.
+    """
     data = path.read_bytes()
-    for encoding in ("utf-8-sig", "utf-16", "cp1251"):
+    if data.startswith(codecs.BOM_UTF8):
+        return data.decode("utf-8-sig")
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return data.decode("utf-16")
+    if len(data) >= 4 and data.count(b"\x00") >= len(data) // 4:
+        encoding = "utf-16-le" if data[1:2] == b"\x00" else "utf-16-be"
         try:
             text = data.decode(encoding)
         except UnicodeError:
+            pass
+        else:
+            if "\x00" not in text:
+                return text
+    for encoding in ("utf-8", "cp1251"):
+        try:
+            return data.decode(encoding)
+        except UnicodeError:
             continue
-        if "\x00" not in text:
-            return text
     return data.decode("utf-8", errors="replace")
 
 

@@ -43,14 +43,31 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", content_type)
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
         for name, value in (headers or {}).items():
             self.send_header(name, value)
         self.end_headers()
-        self.wfile.write(body)
+        try:
+            self.wfile.write(body)
+        except (BrokenPipeError, ConnectionResetError):
+            # Браузер закрыл соединение раньше, чем получил ответ.
+            pass
 
     def _send_json(self, payload: dict, status: int = 200) -> None:
         body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self._send_bytes(body, "application/json; charset=utf-8", status)
+
+    @staticmethod
+    def _months_param(query: dict[str, list[str]]) -> int | None:
+        raw = query.get("months", [None])[0]
+        if not raw:
+            return None
+        try:
+            return int(raw)
+        except ValueError as error:
+            raise ValueError(
+                "Некорректный параметр months: ожидается целое число"
+            ) from error
 
     def do_GET(self):
         parsed = urlparse(self.path)
@@ -70,10 +87,9 @@ class Handler(BaseHTTPRequestHandler):
                 return
 
             if parsed.path == "/api/data":
-                months_value = query.get("months", [None])[0]
                 self._send_json(
                     self.state.data(
-                        months=int(months_value) if months_value else None,
+                        months=self._months_param(query),
                         value=query.get("value", [None])[0] or None,
                         force=query.get("force", ["0"])[0] == "1",
                     )
@@ -126,6 +142,10 @@ def reload_enabled() -> bool:
     )
 
 
+class PaymentsHTTPServer(ThreadingHTTPServer):
+    daemon_threads = True
+
+
 def run_server(config: WebConfig, *, reload: bool | None = None) -> None:
     if reload is None:
         reload = reload_enabled()
@@ -138,7 +158,7 @@ def run_server(config: WebConfig, *, reload: bool | None = None) -> None:
     state = State(config)
     handler = type("BoundHandler", (Handler,), {"state": state})
     try:
-        server = ThreadingHTTPServer((config.host, config.port), handler)
+        server = PaymentsHTTPServer((config.host, config.port), handler)
     except OSError as error:
         if error.errno == errno.EADDRINUSE:
             print(

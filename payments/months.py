@@ -5,6 +5,7 @@ from pathlib import Path
 
 MONTH_FORMAT_RE = re.compile(r"^\d{4}-(?:0[1-9]|1[0-2])$")
 MONTH_RE = re.compile(r"(?<!\d)(\d{4})-(\d{1,2})(?!\d)")
+MONTH_YEAR_RE = re.compile(r"(?<![А-ЯЁа-яё])([А-ЯЁа-яё]+)\s+(\d{4})(?!\d)")
 
 MONTH_ROOTS = (
     ("январ", 1),
@@ -12,6 +13,7 @@ MONTH_ROOTS = (
     ("март", 3),
     ("апрел", 4),
     ("май", 5),
+    ("мая", 5),
     ("июн", 6),
     ("июл", 7),
     ("август", 8),
@@ -60,8 +62,13 @@ def month_from_word(word: str, year: str) -> str | None:
 
 
 def period_from_receipt(text: str) -> str | None:
-    """Ищет месяц расчётного периода в тексте платёжки."""
-    match = re.search(r"за\s+([А-ЯЁа-яё]+)\s+(\d{4})", text, re.I)
-    if not match:
-        return None
-    return month_from_word(match.group(1), match.group(2))
+    """Ищет месяц расчётного периода в тексте платёжки.
+
+    Поддерживает варианты «за Август 2026» и «Август 2026»; слова без
+    названия месяца пропускаются, поэтому «дом 2026» не даст ложного периода.
+    """
+    for match in MONTH_YEAR_RE.finditer(text):
+        month = month_from_word(match.group(1), match.group(2))
+        if month:
+            return month
+    return None

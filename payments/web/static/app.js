@@ -118,7 +118,9 @@ const chartReceiptOptions = {
 };
 
 function escapeHtml(text) {
-  return String(text).replace(/[&<>"]/g, (char) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;'}[char]));
+  return String(text).replace(/[&<>"']/g, (char) => ({
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
+  }[char]));
 }
 
 const SERVICE_HINTS = {
@@ -224,7 +226,9 @@ function groupHint(group) {
 }
 
 function tipHtml(text) {
-  return '<span class="legend-tip" data-tip="' + escapeHtml(text) + '">?</span>';
+  const escaped = escapeHtml(text);
+  return '<span class="legend-tip" tabindex="0" role="note" aria-label="' + escaped
+    + '" data-tip="' + escaped + '">?</span>';
 }
 
 function withAlpha(hex, alpha) {
@@ -289,18 +293,209 @@ const monthsSelect = document.getElementById('months');
 const dependencySelect = document.getElementById('dependency');
 let filteredServiceNames = [];
 
+function parseMonth(month) {
+  const match = /^(\d{4})-(0[1-9]|1[0-2])$/.exec(String(month || ''));
+  if (!match) return null;
+  return {year: Number(match[1]), monthIndex: Number(match[2]) - 1};
+}
+
 function formatMonth(month) {
-  const parsed = new Date(month + '-01T00:00:00');
-  return MONTHS_RU[parsed.getMonth()] + ' ' + parsed.getFullYear();
+  const parsed = parseMonth(month);
+  return parsed ? MONTHS_RU[parsed.monthIndex] + ' ' + parsed.year : String(month || '');
 }
 
 function formatMonthAxis(month) {
-  const parsed = new Date(month + '-01T00:00:00');
-  return [MONTHS_RU[parsed.getMonth()], String(parsed.getFullYear()).slice(-2)];
+  const parsed = parseMonth(month);
+  return parsed ? [MONTHS_RU[parsed.monthIndex], String(parsed.year).slice(-2)] : ['', ''];
 }
 
 function renderValue(amount) {
   return amount ? money.format(amount) : '—';
+}
+
+function createChart(config) {
+  if (categoriesChart) categoriesChart.destroy();
+  const canvas = document.getElementById('categoriesChart');
+  return canvas ? new Chart(canvas, config) : null;
+}
+
+function buildVolumeChart(categories, months, units) {
+  const chargedMap = (categories.charged || {})[selectedService] || {};
+  const volumeMap = (categories.volumes || {})[selectedService] || {};
+  const unit = units[selectedService] || '';
+  return createChart({
+    type: 'bar',
+    data: {
+      labels: months.map(formatMonthAxis),
+      datasets: [
+        {
+          label: 'Начислено, ₽',
+          data: months.map((month) => chargedMap[month] || 0),
+          backgroundColor: '#2f6fed',
+          borderRadius: 3,
+          yAxisID: 'y',
+        },
+        {
+          label: 'Объём' + (unit ? ', ' + unit : ''),
+          data: months.map((month) => volumeMap[month] || 0),
+          backgroundColor: '#2eb872',
+          borderRadius: 3,
+          yAxisID: 'y1',
+        },
+      ],
+    },
+    options: {
+      ...chartReceiptOptions,
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: {mode: 'nearest', intersect: true},
+      scales: {
+        x: {grid: {display: false}},
+        y: {
+          position: 'left',
+          ticks: {callback: (value) => compact.format(value)},
+          title: {display: true, text: 'Начислено, ₽'},
+        },
+        y1: {
+          position: 'right',
+          grid: {drawOnChartArea: false},
+          ticks: {callback: (value) => quantityFmt.format(value)},
+          title: {display: true, text: unit || 'Объём'},
+        },
+      },
+      plugins: {
+        legend: {display: false},
+        tooltip: {
+          callbacks: {
+            title: monthTitle,
+            label: (context) => {
+              if (context.dataset.yAxisID === 'y1') {
+                return context.dataset.label + ': ' + quantityFmt.format(context.parsed.y)
+                  + readingNote(selectedService, context.dataIndex) + supplierNote(selectedService);
+              }
+              return context.dataset.label + ': ' + money.format(context.parsed.y) + ' ₽' + supplierNote(selectedService);
+            },
+          },
+        },
+      },
+    },
+  });
+}
+
+function buildDoughnutChart(categories, months, visibleEntries, colors) {
+  const entries = visibleEntries.slice();
+  return createChart({
+    type: 'doughnut',
+    data: {
+      labels: entries.map(([service]) => service),
+      datasets: [{
+        data: entries.map(([, byMonth]) => byMonth[months[0]] || 0),
+        backgroundColor: entries.map(([service]) => colors[service]),
+      }],
+    },
+    options: {
+      ...chartReceiptOptions,
+      responsive: true,
+      maintainAspectRatio: false,
+      plugins: {
+        legend: {display: false},
+        tooltip: {callbacks: {label: (context) => context.label + ': ' + money.format(context.parsed) + ' ₽' + supplierNote(context.label)}},
+      },
+    },
+  });
+}
+
+function buildStackedChart(categories, months, visibleEntries, colors) {
+  return createChart({
+    type: 'bar',
+    data: {
+      labels: months.map(formatMonthAxis),
+      datasets: visibleEntries.slice().reverse().map(([service, byMonth]) => ({
+        label: service,
+        data: months.map((month) => byMonth[month] || 0),
+        backgroundColor: colors[service],
+        stack: 'charges',
+        borderRadius: 3,
+      })),
+    },
+    plugins: [stackTotalsPlugin],
+    options: {
+      ...chartReceiptOptions,
+      responsive: true,
+      maintainAspectRatio: false,
+      interaction: {mode: 'nearest', intersect: true},
+      layout: {padding: {top: 20}},
+      scales: {
+        x: {stacked: true, grid: {display: false}},
+        y: {stacked: true, ticks: {callback: (value) => compact.format(value)}, title: {display: true, text: VALUE_LABELS[categories.value] || categories.value}},
+      },
+      plugins: {
+        legend: {display: false},
+        tooltip: {
+          callbacks: {
+            title: monthTitle,
+            label: (context) => context.dataset.label + ': ' + money.format(context.parsed.y) + ' ₽' + supplierNote(context.dataset.label),
+          },
+        },
+      },
+    },
+  });
+}
+
+function buildVolumeTable(categories, months, units) {
+  const chargedMap = (categories.charged || {})[selectedService] || {};
+  const volumeMap = (categories.volumes || {})[selectedService] || {};
+  const readingsMap = (categories.readings || {})[selectedService] || {};
+  const hasReadings = Object.keys(readingsMap).length > 0;
+  const unit = units[selectedService] || '';
+  let chargedSum = 0;
+  let volumeSum = 0;
+  let html = '<thead><tr><th>Месяц</th><th>Начислено, ₽</th><th>Объём' + (unit ? ' (' + escapeHtml(unit) + ')' : '') + '</th>'
+    + (hasReadings ? '<th>Показания</th>' : '') + '</tr></thead><tbody>';
+  for (const month of months) {
+    const charged = chargedMap[month] || 0;
+    const volume = volumeMap[month] || 0;
+    const reading = readingsMap[month];
+    chargedSum += charged;
+    volumeSum += volume;
+    html += '<tr><td>' + monthLink(month, selectedService) + '</td><td>' + renderValue(charged) + '</td><td>' + (volume ? quantityFmt.format(volume) : '—') + '</td>'
+      + (hasReadings ? '<td>' + (reading ? readingValue(reading.start) + ' → ' + readingValue(reading.end) : '—') + '</td>' : '')
+      + '</tr>';
+  }
+  html += '</tbody><tfoot><tr><td>ИТОГО</td><td>' + renderValue(chargedSum) + '</td><td>' + (volumeSum ? quantityFmt.format(volumeSum) : '—') + '</td>'
+    + (hasReadings ? '<td></td>' : '') + '</tr></tfoot>';
+  return html;
+}
+
+function buildChargesTable(categories, months, filteredServiceNames) {
+  const services = categories.services || {};
+  const tableTotals = {};
+  for (const month of months) {
+    tableTotals[month] = filteredServiceNames.reduce(
+      (sum, service) => sum + ((services[service] || {})[month] || 0),
+      0
+    );
+  }
+  const tableGrandTotal = months.reduce((sum, month) => sum + tableTotals[month], 0);
+  let html = '<thead><tr><th>Услуга</th>';
+  for (const month of months) html += '<th>' + monthLink(month) + '</th>';
+  html += '<th>Итого</th></tr></thead><tbody>';
+  for (const service of filteredServiceNames) {
+    const byMonth = services[service] || {};
+    const sum = Object.values(byMonth).reduce((acc, value) => acc + value, 0);
+    const names = supplierNames(service);
+    const showSupplier = names.length > 1;
+    html += '<tr><td>' + escapeHtml(service)
+      + (showSupplier ? '<span class="service-supplier">' + escapeHtml(names.join(', ')) + '</span>' : '')
+      + '</td>';
+    for (const month of months) html += '<td>' + renderValue(byMonth[month]) + '</td>';
+    html += '<td><b>' + renderValue(sum) + '</b></td></tr>';
+  }
+  html += '</tbody>';
+  html += '<tfoot><tr><td>ИТОГО</td>';
+  for (const month of months) html += '<td>' + renderValue(tableTotals[month]) + '</td>';
+  html += '<td>' + renderValue(tableGrandTotal) + '</td></tr></tfoot>';
+  return html;
 }
 
 function defaultServiceOrder(categories) {
@@ -429,12 +624,15 @@ async function loadData(force) {
   if (force) {
     // после пересканирования все сохранённые ответы могут быть устаревшими
     dataCache.clear();
-  } else if (dataCache.has(key)) {
+  }
+  // Номер запроса увеличиваем и при попадании в кэш: иначе медленный
+  // предыдущий ответ может перезаписать уже показанные данные.
+  const requestId = ++loadRequestId;
+  if (!force && dataCache.has(key)) {
     applyPayload(dataCache.get(key));
     return;
   }
 
-  const requestId = ++loadRequestId;
   const params = new URLSearchParams({
     months: monthsSelect.value,
     value: valueSelect.value,
@@ -442,8 +640,13 @@ async function loadData(force) {
   if (force) params.set('force', '1');
   try {
     const response = await fetch('/api/data?' + params.toString());
-    const data = await response.json();
-    if (!response.ok) throw new Error(data.message || ('HTTP ' + response.status));
+    let data;
+    try {
+      data = await response.json();
+    } catch (parseError) {
+      throw new Error('Некорректный ответ сервера (HTTP ' + response.status + ')');
+    }
+    if (!response.ok) throw new Error((data && data.message) || ('HTTP ' + response.status));
     if (requestId !== loadRequestId) return;
     if (force) dataCache.clear();
     dataCache.set(key, data);
@@ -452,7 +655,7 @@ async function loadData(force) {
     }
     applyPayload(data);
   } catch (error) {
-    if (requestId === loadRequestId) showError(error.message);
+    if (requestId === loadRequestId) showError(error.message || String(error));
   }
 }
 
@@ -559,182 +762,21 @@ function renderCategories() {
     : filteredEntries.filter(([service]) => !hiddenServices.has(service));
 
   if (typeof Chart !== 'undefined') {
-    if (categoriesChart) categoriesChart.destroy();
     if (isVolume) {
-      const chargedMap = (categories.charged || {})[selectedService] || {};
-      const volumeMap = (categories.volumes || {})[selectedService] || {};
-      const unit = units[selectedService] || '';
-      categoriesChart = new Chart(document.getElementById('categoriesChart'), {
-        type: 'bar',
-        data: {
-          labels: months.map(formatMonthAxis),
-          datasets: [
-            {
-              label: 'Начислено, ₽',
-              data: months.map((month) => chargedMap[month] || 0),
-              backgroundColor: '#2f6fed',
-              borderRadius: 3,
-              yAxisID: 'y',
-            },
-            {
-              label: 'Объём' + (unit ? ', ' + unit : ''),
-              data: months.map((month) => volumeMap[month] || 0),
-              backgroundColor: '#2eb872',
-              borderRadius: 3,
-              yAxisID: 'y1',
-            },
-          ],
-        },
-        options: {
-          ...chartReceiptOptions,
-          responsive: true,
-          maintainAspectRatio: false,
-          interaction: {mode: 'nearest', intersect: true},
-          scales: {
-            x: {grid: {display: false}},
-            y: {
-              position: 'left',
-              ticks: {callback: (value) => compact.format(value)},
-              title: {display: true, text: 'Начислено, ₽'},
-            },
-            y1: {
-              position: 'right',
-              grid: {drawOnChartArea: false},
-              ticks: {callback: (value) => quantityFmt.format(value)},
-              title: {display: true, text: unit || 'Объём'},
-            },
-          },
-          plugins: {
-            legend: {display: false},
-            tooltip: {
-              callbacks: {
-                title: monthTitle,
-                label: (context) => {
-                  if (context.dataset.yAxisID === 'y1') {
-                    return context.dataset.label + ': ' + quantityFmt.format(context.parsed.y)
-                      + readingNote(selectedService, context.dataIndex) + supplierNote(selectedService);
-                  }
-                  return context.dataset.label + ': ' + money.format(context.parsed.y) + ' ₽' + supplierNote(selectedService);
-                },
-              },
-            },
-          },
-        },
-      });
+      categoriesChart = buildVolumeChart(categories, months, units);
     } else if (months.length === 1) {
-      const doughnutEntries = visibleEntries.slice();
-      categoriesChart = new Chart(document.getElementById('categoriesChart'), {
-        type: 'doughnut',
-        data: {
-          labels: doughnutEntries.map(([service]) => service),
-          datasets: [{
-            data: doughnutEntries.map(([, byMonth]) => byMonth[months[0]] || 0),
-            backgroundColor: doughnutEntries.map(([service]) => colors[service]),
-          }],
-        },
-        options: {
-          ...chartReceiptOptions,
-          responsive: true,
-          maintainAspectRatio: false,
-          plugins: {
-            legend: {display: false},
-            tooltip: {callbacks: {label: (context) => context.label + ': ' + money.format(context.parsed) + ' ₽' + supplierNote(context.label)}},
-          },
-        },
-      });
+      categoriesChart = buildDoughnutChart(categories, months, visibleEntries, colors);
     } else {
-      categoriesChart = new Chart(document.getElementById('categoriesChart'), {
-        type: 'bar',
-        data: {
-          labels: months.map(formatMonthAxis),
-          datasets: visibleEntries.slice().reverse().map(([service, byMonth]) => ({
-            label: service,
-            data: months.map((month) => byMonth[month] || 0),
-            backgroundColor: colors[service],
-            stack: 'charges',
-            borderRadius: 3,
-          })),
-        },
-        plugins: [stackTotalsPlugin],
-        options: {
-          ...chartReceiptOptions,
-          responsive: true,
-          maintainAspectRatio: false,
-          interaction: {mode: 'nearest', intersect: true},
-          layout: {padding: {top: 20}},
-          scales: {
-            x: {stacked: true, grid: {display: false}},
-            y: {stacked: true, ticks: {callback: (value) => compact.format(value)}, title: {display: true, text: VALUE_LABELS[categories.value] || categories.value}},
-          },
-          plugins: {
-            legend: {display: false},
-            tooltip: {
-              callbacks: {
-                title: monthTitle,
-                label: (context) => context.dataset.label + ': ' + money.format(context.parsed.y) + ' ₽' + supplierNote(context.dataset.label),
-              },
-            },
-          },
-        },
-      });
+      categoriesChart = buildStackedChart(categories, months, visibleEntries, colors);
     }
   }
 
   renderLegend(filteredServices, colors, isVolume);
 
   const table = document.getElementById('categoriesTable');
-  let html;
-  if (isVolume) {
-    const chargedMap = (categories.charged || {})[selectedService] || {};
-    const volumeMap = (categories.volumes || {})[selectedService] || {};
-    const readingsMap = (categories.readings || {})[selectedService] || {};
-    const hasReadings = Object.keys(readingsMap).length > 0;
-    const unit = units[selectedService] || '';
-    let chargedSum = 0;
-    let volumeSum = 0;
-    html = '<thead><tr><th>Месяц</th><th>Начислено, ₽</th><th>Объём' + (unit ? ' (' + unit + ')' : '') + '</th>'
-      + (hasReadings ? '<th>Показания</th>' : '') + '</tr></thead><tbody>';
-    for (const month of months) {
-      const charged = chargedMap[month] || 0;
-      const volume = volumeMap[month] || 0;
-      const reading = readingsMap[month];
-      chargedSum += charged;
-      volumeSum += volume;
-      html += '<tr><td>' + monthLink(month, selectedService) + '</td><td>' + renderValue(charged) + '</td><td>' + (volume ? quantityFmt.format(volume) : '—') + '</td>'
-        + (hasReadings ? '<td>' + (reading ? readingValue(reading.start) + ' → ' + readingValue(reading.end) : '—') + '</td>' : '')
-        + '</tr>';
-    }
-    html += '</tbody><tfoot><tr><td>ИТОГО</td><td>' + renderValue(chargedSum) + '</td><td>' + (volumeSum ? quantityFmt.format(volumeSum) : '—') + '</td>'
-      + (hasReadings ? '<td></td>' : '') + '</tr></tfoot>';
-  } else {
-    const tableEntries = filteredServiceNames.map((service) => [service, services[service]]);
-    const tableTotals = {};
-    for (const month of months) {
-      tableTotals[month] = filteredServiceNames.reduce(
-        (sum, service) => sum + ((services[service] || {})[month] || 0),
-        0
-      );
-    }
-    const tableGrandTotal = months.reduce((sum, month) => sum + tableTotals[month], 0);
-    html = '<thead><tr><th>Услуга</th>';
-    for (const month of months) html += '<th>' + monthLink(month) + '</th>';
-    html += '<th>Итого</th></tr></thead><tbody>';
-    for (const [service, byMonth] of tableEntries) {
-      const sum = Object.values(byMonth).reduce((acc, value) => acc + value, 0);
-      const names = supplierNames(service);
-      const showSupplier = names.length > 1;
-      html += '<tr><td>' + escapeHtml(service)
-        + (showSupplier ? '<span class="service-supplier">' + escapeHtml(names.join(', ')) + '</span>' : '')
-        + '</td>';
-      for (const month of months) html += '<td>' + renderValue(byMonth[month]) + '</td>';
-      html += '<td><b>' + renderValue(sum) + '</b></td></tr>';
-    }
-    html += '</tbody>';
-    html += '<tfoot><tr><td>ИТОГО</td>';
-    for (const month of months) html += '<td>' + renderValue(tableTotals[month]) + '</td>';
-    html += '<td>' + renderValue(tableGrandTotal) + '</td></tr></tfoot>';
-  }
-  table.innerHTML = html;
+  table.innerHTML = isVolume
+    ? buildVolumeTable(categories, months, units)
+    : buildChargesTable(categories, months, filteredServiceNames);
   fitChart();
 }
 
@@ -775,8 +817,11 @@ function renderLegend(services, colors, isVolume) {
     const state = isVolume
       ? (service === selectedService ? ' selected' : '')
       : (hiddenServices.has(service) ? ' off' : '');
-    html += '<div class="legend-item' + state + '" data-service="' + encodeURIComponent(service)
-      + '" draggable="true" aria-label="' + escapeHtml(service) + '. Перетащите, чтобы изменить порядок.">'
+    const roleLabel = isVolume
+      ? 'Выберите услугу для просмотра объёма'
+      : 'Нажмите, чтобы скрыть или показать услугу; перетащите, чтобы изменить порядок';
+    html += '<div class="legend-item' + state + '" role="button" tabindex="0" data-service="' + encodeURIComponent(service)
+      + '" draggable="true" aria-label="' + escapeHtml(service) + '. ' + roleLabel + '.">'
       + '<span class="swatch" style="background:' + colors[service] + '"></span>'
       + '<span class="legend-name">' + escapeHtml(service) + '</span>'
       + tipHtml(serviceTip(service))
@@ -795,10 +840,11 @@ function renderLegend(services, colors, isVolume) {
   box.innerHTML = html;
   box.querySelectorAll('.legend-tip').forEach((tip) => {
     tip.addEventListener('click', (event) => event.stopPropagation());
+    tip.addEventListener('keydown', (event) => event.stopPropagation());
   });
   box.querySelectorAll('.legend-item').forEach((element) => {
     const service = decodeURIComponent(element.dataset.service);
-    element.addEventListener('click', () => {
+    const toggleService = () => {
       if (suppressLegendClick) return;
       if (isVolume) {
         selectedService = service;
@@ -808,6 +854,14 @@ function renderLegend(services, colors, isVolume) {
         hiddenServices.add(service);
       }
       renderCategories();
+    };
+    element.addEventListener('click', toggleService);
+    element.addEventListener('keydown', (event) => {
+      if (event.target !== element) return;
+      if (event.key === 'Enter' || event.key === ' ') {
+        event.preventDefault();
+        toggleService();
+      }
     });
     if (!isVolume) {
       element.addEventListener('mouseenter', () => {

@@ -115,6 +115,30 @@ class TestWebFlow(unittest.TestCase):
         self.assertFalse(payload["fetch"]["cacheHit"])
         self.assertIn("extra", payload["categories"]["suppliersList"])
 
+    def test_external_db_write_invalidates_server_cache(self):
+        self.state.data(months=1, value="charged", force=True)
+        extra = self.receipts / "extra"
+        extra.mkdir()
+        shutil.copy(REAL_PDF, extra / "2026-08.pdf")
+        other = State(
+            WebConfig(db_path=str(self.db), receipts_dir=str(self.receipts), months=1)
+        )
+        try:
+            other.data(months=1, value="charged", force=True)
+        finally:
+            other.close()
+
+        payload = self.state.data(months=1, value="charged")
+        self.assertFalse(payload["fetch"]["cacheHit"])
+        self.assertIn("extra", payload["categories"]["suppliersList"])
+
+    def test_duplicate_files_warning_survives_with_store(self):
+        shutil.copy(REAL_PDF, self.receipts / "mosobleirc" / "2026-08-extra.pdf")
+        payload = self.state.data(months=1, value="charged", force=True)
+        warning = payload["categories"]["warning"]
+        self.assertIsNotNone(warning)
+        self.assertIn("найдено файлов: 2", warning)
+
     def test_summary_rows_persist_in_db_and_are_deduplicated(self):
         month = "2026-03"
         (self.receipts / "upr").mkdir()
@@ -332,6 +356,16 @@ class TestWebFlow(unittest.TestCase):
     def test_receipt_pdf_falls_back_to_any_supplier(self):
         data = self.state.receipt_pdf("2026-08", supplier="unknown")
         self.assertTrue(data.startswith(b"%PDF"))
+
+    def test_receipt_pdf_lookup_by_parsed_month_without_filename_month(self):
+        supplier_dir = self.receipts / "upr"
+        supplier_dir.mkdir()
+        scan = supplier_dir / "scan.pdf"
+        shutil.copy(REAL_PDF, scan)
+        self.state.data(months=6, value="charged", force=True)
+        self.assertEqual(
+            self.state.receipt_pdf("2026-08", supplier="upr"), scan.read_bytes()
+        )
 
     def test_receipt_pdf_missing_raises(self):
         with self.assertRaises(FileNotFoundError):

@@ -273,13 +273,21 @@ tfoot td {
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 3px 0;
+  margin: 0 -6px;
+  padding: 3px 6px;
+  border-radius: 6px;
   font-size: 13px;
   cursor: pointer;
   user-select: none;
 }
 
 .legend-item:hover {
+  color: var(--accent);
+}
+
+.legend-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
   color: var(--accent);
 }
 
@@ -339,9 +347,12 @@ tfoot td {
   flex: none;
 }
 
-.legend-tip:hover {
+.legend-tip:hover,
+.legend-tip:focus-visible {
   color: var(--accent);
   border-color: var(--accent);
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
 }
 
 .legend-tip::after {
@@ -366,7 +377,8 @@ tfoot td {
   z-index: 20;
 }
 
-.legend-tip:hover::after {
+.legend-tip:hover::after,
+.legend-tip:focus-visible::after {
   opacity: 1;
 }
 
@@ -378,8 +390,5 @@ tfoot td {
 .legend-item.active,
 .legend-item.selected {
   background: color-mix(in srgb, var(--accent) 16%, transparent);
-  border-radius: 6px;
   font-weight: 600;
-  padding-left: 8px;
-  padding-right: 8px;
 }

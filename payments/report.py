@@ -19,40 +19,62 @@ VALUE_FIELDS = {
     "volume": "volume",
 }
 
+ServiceAmounts = dict[str, dict[str, float]]
+MonthTotals = dict[str, float]
+AggregateResult = tuple[ServiceAmounts, MonthTotals, float]
 
-def _aggregate_field(
-    rows: list[Charge], field: str
-) -> tuple[list[str], dict[str, dict[str, float]], dict[str, float], float]:
+
+def _aggregate_all(
+    rows: list[Charge],
+) -> tuple[list[str], dict[str, AggregateResult]]:
+    """Считает все показатели за один проход по строкам."""
     months: set[str] = set()
-    services: dict[str, dict[str, float]] = {}
-    totals: dict[str, float] = {}
-    grand_total = 0.0
+    services_by_field: dict[str, ServiceAmounts] = {
+        field: {} for field in VALUE_FIELDS.values()
+    }
+    totals_by_field: dict[str, MonthTotals] = {
+        field: {} for field in VALUE_FIELDS.values()
+    }
+    grand_totals = {field: 0.0 for field in VALUE_FIELDS.values()}
 
     for row in rows:
-        amount = getattr(row, field) or 0.0
         month = row.month
         months.add(month)
-        by_month = services.setdefault(row.service, {})
-        by_month[month] = by_month.get(month, 0.0) + amount
-        totals[month] = totals.get(month, 0.0) + amount
-        grand_total += amount
+        for field in VALUE_FIELDS.values():
+            amount = getattr(row, field) or 0.0
+            services = services_by_field[field]
+            by_month = services.setdefault(row.service, {})
+            by_month[month] = by_month.get(month, 0.0) + amount
+            totals = totals_by_field[field]
+            totals[month] = totals.get(month, 0.0) + amount
+            grand_totals[field] += amount
 
     sorted_months = sorted(months)
-    ordered_services = dict(
-        sorted(services.items(), key=lambda pair: sum(pair[1].values()), reverse=True)
-    )
-    sorted_totals = {month: totals[month] for month in sorted_months}
-    return sorted_months, ordered_services, sorted_totals, grand_total
+    aggregates: dict[str, AggregateResult] = {}
+    for field in VALUE_FIELDS.values():
+        ordered_services = dict(
+            sorted(
+                services_by_field[field].items(),
+                key=lambda pair: sum(pair[1].values()),
+                reverse=True,
+            )
+        )
+        totals = totals_by_field[field]
+        sorted_totals = {month: totals[month] for month in sorted_months}
+        aggregates[field] = (ordered_services, sorted_totals, grand_totals[field])
+    return sorted_months, aggregates
 
 
 def aggregate(
     rows: list[Charge], value: str = "charged"
-) -> tuple[list[str], dict[str, dict[str, float]], dict[str, float], float]:
+) -> tuple[list[str], ServiceAmounts, MonthTotals, float]:
     """Суммы по услугам и месяцам; услуги отсортированы по убыванию итога."""
     field = VALUE_FIELDS.get(value)
     if not field:
         raise ValueError(f"Неизвестный показатель: {value}")
-    return _aggregate_field(rows, field)
+    months, aggregates = _aggregate_all(rows)
+    services, totals, grand_total = aggregates[field]
+    return months, services, totals, grand_total
 
 
 def _build_groups(
@@ -85,9 +107,13 @@ def build_category_payload(
     warning: str | None = None,
 ) -> dict:
     """Собирает блок categories для веб-страницы из выбранных начислений."""
-    months, services, totals, grand_total = aggregate(rows, value)
-    _, charged_services, _, _ = aggregate(rows, "charged")
-    _, volume_services, _, _ = aggregate(rows, "volume")
+    field = VALUE_FIELDS.get(value)
+    if not field:
+        raise ValueError(f"Неизвестный показатель: {value}")
+    months, aggregates = _aggregate_all(rows)
+    services, totals, grand_total = aggregates[field]
+    charged_services = aggregates["charged"][0]
+    volume_services = aggregates["volume"][0]
 
     fallback_groups: dict[str, str] = {}
     service_suppliers: dict[str, list[str]] = {}
@@ -155,7 +181,10 @@ def render_table(rows: list[Charge], value: str = "charged") -> str:
         return "Нет данных"
 
     formatter = format_quantity if value == "volume" else format_amount
-    units = {row.service: row.unit for row in rows if row.unit}
+    units: dict[str, str] = {}
+    for row in rows:
+        if row.unit:
+            units.setdefault(row.service, row.unit)
     headers = ["Категория", *months, "Итого"]
     table: list[list[str]] = []
 
@@ -186,6 +215,10 @@ def render_table(rows: list[Charge], value: str = "charged") -> str:
     return render_grid(headers, table)
 
 
+def _sorted_rows(rows: list[Charge]) -> list[Charge]:
+    return sorted(rows, key=lambda item: (item.month, item.supplier, item.service))
+
+
 def render_csv(rows: list[Charge]) -> str:
     buffer = io.StringIO()
     writer = csv.writer(buffer, delimiter=";", lineterminator="\n")
@@ -202,7 +235,7 @@ def render_csv(rows: list[Charge]) -> str:
             "reading_end",
         ]
     )
-    for row in sorted(rows, key=lambda item: (item.month, item.supplier, item.service)):
+    for row in _sorted_rows(rows):
         writer.writerow(
             [
                 row.month,
@@ -239,7 +272,7 @@ def render_json(rows: list[Charge], value: str = "charged") -> str:
                 "readingStart": row.reading_start,
                 "readingEnd": row.reading_end,
             }
-            for row in rows
+            for row in _sorted_rows(rows)
         ],
     }
     return json.dumps(payload, ensure_ascii=False, indent=2)

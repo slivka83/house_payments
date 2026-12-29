@@ -10,7 +10,7 @@ from .mes import is_mes_receipt, parse_mes_receipt_text
 from .uk import parse_uk_receipt_text
 
 # Увеличивать при изменениях парсеров: кэш в БД будет перечитан при следующем ⟳.
-PARSER_VERSION = 6
+PARSER_VERSION = 7
 
 ReceiptParser = Callable[..., list[Charge]]
 
@@ -39,6 +39,19 @@ def detect_receipt_format(text: str) -> str:
     return ""
 
 
+def _parse_with_format(
+    receipt_format: str,
+    text: str,
+    *,
+    requested_month: str | None,
+    supplier: str,
+) -> list[Charge]:
+    parser = PARSERS.get(receipt_format)
+    if parser is None:
+        return []
+    return parser(text, requested_month=requested_month, supplier=supplier)
+
+
 def parse_receipt_text(
     text: str,
     *,
@@ -46,10 +59,20 @@ def parse_receipt_text(
     supplier: str = "",
 ) -> list[Charge]:
     """Разбирает текст платёжки, автоматически определяя формат."""
-    parser = PARSERS.get(detect_receipt_format(text))
-    if parser is None:
-        return []
-    return parser(text, requested_month=requested_month, supplier=supplier)
+    receipt_format = detect_receipt_format(text)
+    return _parse_with_format(
+        receipt_format, text, requested_month=requested_month, supplier=supplier
+    )
+
+
+def extract_pdf_text(data: bytes) -> str:
+    """Извлекает текстовый слой PDF в layout-режиме (по страницам)."""
+    from pypdf import PdfReader
+
+    reader = PdfReader(BytesIO(data))
+    return "\n".join(
+        page.extract_text(extraction_mode="layout") or "" for page in reader.pages
+    )
 
 
 def parse_receipt_document(
@@ -59,18 +82,10 @@ def parse_receipt_document(
     supplier: str = "",
 ) -> tuple[list[Charge], str]:
     """Разбирает PDF и возвращает (строки, формат): формат пустой, если платёжка не распознана."""
-    from pypdf import PdfReader
-
-    reader = PdfReader(BytesIO(data))
-    text = "\n".join(
-        page.extract_text(extraction_mode="layout") or "" for page in reader.pages
-    )
+    text = extract_pdf_text(data)
     receipt_format = detect_receipt_format(text)
-    parser = PARSERS.get(receipt_format)
-    rows = (
-        parser(text, requested_month=requested_month, supplier=supplier)
-        if parser
-        else []
+    rows = _parse_with_format(
+        receipt_format, text, requested_month=requested_month, supplier=supplier
     )
     return rows, receipt_format
 
